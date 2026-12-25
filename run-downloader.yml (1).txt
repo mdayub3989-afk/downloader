@@ -1,0 +1,60 @@
+name: Run Reels & Shorts Downloader Bot
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_minutes:
+        description: "Bot kitne minutes chalana hai? (max 340 recommended)"
+        required: true
+        default: "120"
+
+jobs:
+  run-downloader:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+
+    steps:
+      - name: Checkout Private Repo
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install FFmpeg (for HD Video Merge & MP3)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+
+      - name: Restore Bot Database & Cookies
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            dl_bot.db
+            cookies.txt
+          key: ayub-dl-state-${{ github.run_id }}
+          restore-keys: |
+            ayub-dl-state-
+
+      - name: Install Latest yt-dlp & Dependencies
+        run: |
+          pip install --upgrade pip
+          pip install --upgrade pyTelegramBotAPI yt-dlp requests
+
+      - name: Run Downloader Bot
+        env:
+          DL_BOT_TOKEN: ${{ secrets.DL_BOT_TOKEN }}
+          COOKIES_B64: ${{ secrets.COOKIES_B64 }}
+          RUN_MINUTES: ${{ github.event.inputs.run_minutes || '120' }}
+          NOTIFY_ADMIN_ON_START: "1"
+        run: python reels_downloader_bot.py
+
+      - name: Save Bot Database & Cookies
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            dl_bot.db
+            cookies.txt
+          key: ayub-dl-state-${{ github.run_id }}
