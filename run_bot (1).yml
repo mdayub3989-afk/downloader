@@ -1,0 +1,109 @@
+name: Run BigBasket Bot
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 8 * * *" # 13:30 IST (UTC+05:30)
+
+concurrency:
+  group: bigbasket-telegram-bot
+  cancel-in-progress: true
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      # Find the actual bot instead of assuming it is in the repository root.
+      # This handles repositories where the project is inside a subfolder.
+      - name: Locate bot and requirements
+        id: locate
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -d '' BOT_FILES < <(find . -type f -name 'bot.py' \
+            -not -path './.git/*' \
+            -not -path '*/.venv/*' \
+            -not -path '*/venv/*' \
+            -not -path '*/site-packages/*' -print0)
+
+          if [[ ${#BOT_FILES[@]} -eq 0 ]]; then
+            echo '::error::bot.py was not found. Upload/commit bot.py to the repository.'
+            echo 'Repository files:'
+            find . -maxdepth 4 -type f -not -path './.git/*' | sort | head -200
+            exit 1
+          fi
+
+          if [[ ${#BOT_FILES[@]} -gt 1 ]]; then
+            echo '::error::More than one bot.py found. Keep one entry point or configure a single project folder.'
+            printf '%s\n' "${BOT_FILES[@]}"
+            exit 1
+          fi
+
+          BOT_FILE="${BOT_FILES[0]}"
+          BOT_DIR="$(dirname "$BOT_FILE")"
+          BOT_NAME="$(basename "$BOT_FILE")"
+
+          if [[ -f requirements.txt ]]; then
+            REQ_FILE="requirements.txt"
+          elif [[ -f "$BOT_DIR/requirements.txt" ]]; then
+            REQ_FILE="$BOT_DIR/requirements.txt"
+          else
+            mapfile -d '' REQ_FILES < <(find . -type f -name requirements.txt \
+              -not -path './.git/*' -not -path '*/.venv/*' \
+              -not -path '*/venv/*' -print0)
+            if [[ ${#REQ_FILES[@]} -eq 1 ]]; then
+              REQ_FILE="${REQ_FILES[0]}"
+            else
+              echo '::error::requirements.txt not found unambiguously. Add it at repository root or beside bot.py.'
+              printf '%s\n' "${REQ_FILES[@]:-No requirements files found}"
+              exit 1
+            fi
+          fi
+
+          echo "workdir=$BOT_DIR" >> "$GITHUB_OUTPUT"
+          echo "script=$BOT_NAME" >> "$GITHUB_OUTPUT"
+          echo "requirements=$REQ_FILE" >> "$GITHUB_OUTPUT"
+          echo "Found bot: $BOT_FILE"
+          echo "Found requirements: $REQ_FILE"
+
+      - name: Check required secret
+        shell: bash
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+        run: |
+          if [[ -z "${BOT_TOKEN:-}" ]]; then
+            echo '::error::GitHub secret BOT_TOKEN is missing. Add it in Settings > Secrets and variables > Actions.'
+            exit 1
+          fi
+
+      - name: Install dependencies
+        env:
+          REQUIREMENTS_FILE: ${{ steps.locate.outputs.requirements }}
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r "$REQUIREMENTS_FILE"
+
+      - name: Validate Python syntax
+        working-directory: ${{ steps.locate.outputs.workdir }}
+        env:
+          BOT_SCRIPT: ${{ steps.locate.outputs.script }}
+        run: python -m py_compile "$BOT_SCRIPT"
+
+      - name: Run bot
+        working-directory: ${{ steps.locate.outputs.workdir }}
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          PYTHONUNBUFFERED: "1"
+        run: python -u "${{ steps.locate.outputs.script }}"
